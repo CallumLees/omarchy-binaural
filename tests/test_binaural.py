@@ -78,15 +78,74 @@ class TestRainDecode(unittest.TestCase):
         if not src.is_file():
             self.skipTest("light-rain.mp3 missing")
         with tempfile.TemporaryDirectory() as td:
-            link = Path(td) / "light-rain.mp3"
+            os.environ["XDG_CACHE_HOME"] = td
+            asset_dir = Path(td) / "assets"
+            asset_dir.mkdir()
+            link = asset_dir / "light-rain.mp3"
             link.write_bytes(src.read_bytes())
             pcm = B.decode_rain_pcm(str(link))
             self.assertGreater(len(pcm), B.RATE)  # >1s worth of bytes roughly
             cache = Path(B.rain_cache_path(str(link)))
             self.assertTrue(cache.is_file())
+            # Cache lives under XDG, not beside the asset.
+            self.assertTrue(str(cache).startswith(td))
+            self.assertNotEqual(cache.parent, asset_dir)
             # Second call hits cache
             pcm2 = B.decode_rain_pcm(str(link))
             self.assertEqual(len(pcm), len(pcm2))
+
+    def test_cache_not_beside_asset_and_ignores_asset_dir_symlink_trap(self):
+        """Predictable asset-adjacent .tmp must not be used; private cache only."""
+        src = ROOT / "assets" / "light-rain.mp3"
+        if not src.is_file():
+            self.skipTest("light-rain.mp3 missing")
+        with tempfile.TemporaryDirectory() as td:
+            os.environ["XDG_CACHE_HOME"] = str(Path(td) / "xdg")
+            asset_dir = Path(td) / "assets"
+            asset_dir.mkdir()
+            victim = Path(td) / "victim"
+            victim.write_bytes(b"do-not-clobber")
+            # Old vulnerable scheme wrote <asset>.{rate}.s16le.tmp beside the mp3.
+            trap = asset_dir / f"light-rain.{B.RATE}.s16le.tmp"
+            trap.symlink_to(victim)
+            link = asset_dir / "light-rain.mp3"
+            link.write_bytes(src.read_bytes())
+            pcm = B.decode_rain_pcm(str(link))
+            self.assertGreater(len(pcm), 0)
+            # Victim untouched; no write through the predictable tmp symlink.
+            self.assertEqual(victim.read_bytes(), b"do-not-clobber")
+            cache = Path(B.rain_cache_path(str(link)))
+            self.assertTrue(cache.is_file())
+            self.assertFalse(cache.is_symlink())
+
+    def test_final_cache_symlink_not_followed_on_read(self):
+        src = ROOT / "assets" / "light-rain.mp3"
+        if not src.is_file():
+            self.skipTest("light-rain.mp3 missing")
+        with tempfile.TemporaryDirectory() as td:
+            os.environ["XDG_CACHE_HOME"] = td
+            link = Path(td) / "light-rain.mp3"
+            link.write_bytes(src.read_bytes())
+            # Prime a real cache entry.
+            pcm = B.decode_rain_pcm(str(link))
+            self.assertGreater(len(pcm), 0)
+            cache = Path(B.rain_cache_path(str(link)))
+            self.assertTrue(cache.is_file())
+            # Replace cache with a symlink to a secret; read must not follow
+            # (O_NOFOLLOW) — decode falls through to ffmpeg and republishes.
+            secret = Path(td) / "secret.s16le"
+            secret.write_bytes(b"S" * 64)
+            cache.unlink()
+            cache.symlink_to(secret)
+            with self.assertRaises(OSError):
+                # Direct nofollow open of a symlink final component fails.
+                B._open_nofollow(str(cache), os.O_RDONLY)
+            pcm2 = B.decode_rain_pcm(str(link))
+            self.assertGreater(len(pcm2), 64)
+            # Symlink gone / replaced by a regular cache file.
+            self.assertTrue(cache.is_file())
+            self.assertFalse(cache.is_symlink())
+            self.assertEqual(secret.read_bytes(), b"S" * 64)
 
 
 class TestIdleSilent(unittest.TestCase):

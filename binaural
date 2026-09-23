@@ -22,6 +22,7 @@ Stdin commands (live mode):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import array
 import ctypes
 import fcntl
@@ -30,8 +31,10 @@ import os
 import queue
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -201,24 +204,130 @@ def player_command() -> list[str] | None:
     return None
 
 
+def rain_cache_dir() -> str:
+    """Private cache root under XDG_CACHE_HOME (never next to assets)."""
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache"
+    )
+    return os.path.join(base, "callum.binaural", "rain")
+
+
+def ensure_private_cache_dir(path: str) -> bool:
+    """Create/check a non-symlink directory mode 0700 owned for our use."""
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return False
+        # Tighten perms even if the dir already existed world-writable.
+        os.chmod(path, 0o700)
+        return True
+    except OSError:
+        return False
+
+
+def rain_cache_name(rain_file: str) -> str:
+    """Stable opaque filename from asset identity + rate (not a predictable path beside assets)."""
+    try:
+        st = os.stat(rain_file)
+        key = f"{os.path.realpath(rain_file)}\0{st.st_size}\0{st.st_mtime_ns}\0{RATE}"
+    except OSError:
+        key = f"{rain_file}\0{RATE}"
+    digest = hashlib.sha256(key.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    return f"{digest}.{RATE}.s16le"
+
+
 def rain_cache_path(rain_file: str) -> str:
-    base, _ext = os.path.splitext(rain_file)
-    return f"{base}.{RATE}.s16le"
+    return os.path.join(rain_cache_dir(), rain_cache_name(rain_file))
+
+
+def _open_nofollow(path: str, flags: int, mode: int = 0o600) -> int:
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    return os.open(path, flags, mode)
+
+
+def _read_regular_nofollow(path: str) -> bytes:
+    """Read a regular file without following a final-component symlink."""
+    fd = _open_nofollow(path, os.O_RDONLY)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return b""
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return fh.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _atomic_publish_pcm(dirpath: str, final_name: str, data: bytes) -> None:
+    """Exclusive random staging + fsync + same-dir atomic replace."""
+    # mkstemp: O_CREAT|O_EXCL on a random name inside the private dir.
+    fd, tmp = tempfile.mkstemp(prefix="rain-", suffix=".part", dir=dirpath)
+    published = False
+    try:
+        # Re-open check: refuse if somehow not a regular file.
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("staging file is not regular")
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        final = os.path.join(dirpath, final_name)
+        os.replace(tmp, final)
+        published = True
+        # Persist the directory entry.
+        dir_fd = os.open(dirpath, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if not published and tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def decode_rain_pcm(rain_file: str) -> bytes:
-    """Decode/resample rain to PCM s16le RATE stereo; cache beside the asset."""
+    """Decode/resample rain to PCM s16le RATE stereo; cache in a private dir."""
     if not rain_file or not os.path.isfile(rain_file):
         return b""
-    cache = rain_cache_path(rain_file)
     try:
-        if os.path.isfile(cache) and os.path.getmtime(cache) >= os.path.getmtime(rain_file):
-            with open(cache, "rb") as fh:
-                data = fh.read()
-            if len(data) >= CHANNELS * 2:
-                return data
+        src_mtime = os.path.getmtime(rain_file)
     except OSError:
-        pass
+        return b""
+
+    cache_dir = rain_cache_dir()
+    if not ensure_private_cache_dir(cache_dir):
+        sys.stderr.write("binaural: rain cache dir unavailable\n")
+        # Still decode, just skip caching.
+        cache_dir = ""
+    cache_name = rain_cache_name(rain_file)
+    cache = os.path.join(cache_dir, cache_name) if cache_dir else ""
+
+    if cache:
+        try:
+            st = os.lstat(cache)
+            if (
+                not stat.S_ISLNK(st.st_mode)
+                and stat.S_ISREG(st.st_mode)
+                and st.st_mtime >= src_mtime
+            ):
+                data = _read_regular_nofollow(cache)
+                if len(data) >= CHANNELS * 2:
+                    return data
+        except OSError:
+            pass
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -243,13 +352,11 @@ def decode_rain_pcm(rain_file: str) -> bytes:
         sys.stderr.write(f"binaural: rain decode failed: {err or 'empty'}\n")
         return b""
     data = proc.stdout
-    try:
-        tmp = cache + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, cache)
-    except OSError:
-        pass
+    if cache_dir:
+        try:
+            _atomic_publish_pcm(cache_dir, cache_name, data)
+        except OSError as exc:
+            sys.stderr.write(f"binaural: rain cache write failed: {exc}\n")
     return data
 
 

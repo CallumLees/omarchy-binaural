@@ -44,8 +44,8 @@ While playing, the bar shows the beat name.
 
 - Omarchy with the Quattro shell (`omarchy-shell`, Quickshell based).
 - `python3` (standard library only) and `pw-play` (PipeWire) or `paplay`.
-- `ffmpeg` to decode the rain sample on first use (cached as
-  `assets/light-rain.48000.s16le`).
+- `ffmpeg` to decode the rain sample on first use (PCM cached under
+  `$XDG_CACHE_HOME/callum.binaural/rain/`, never beside assets).
 
 No sudo. No `mpv` (rain no longer registers an MPRIS player).
 
