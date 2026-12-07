@@ -1,12 +1,13 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // While scrubbing: drop size follows volume instantly.
 // On release: drawT eases back to the full rest mark.
 Item {
   id: root
 
-  property color color: Color.foreground
+  property color color: Commons.Color.foreground
   property real iconSize: Style.font.icon
   property real level: 1
   property bool scrubbing: false

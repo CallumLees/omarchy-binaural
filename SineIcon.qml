@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import qs.Commons
+import qs.Commons as Commons
 
 // At rest: Noun Project sine mark. While scrubbing: canvas sine tracks level
 // live (no SVG snap). On release: wavelength lerps toward 100 Hz (restLevel)
@@ -8,7 +9,7 @@ import qs.Commons
 Item {
   id: root
 
-  property color color: Color.foreground
+  property color color: Commons.Color.foreground
   property real iconSize: Style.bar.iconCanvas
   property real level: 1
   property bool scrubbing: false

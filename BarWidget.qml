@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Beats.js" as Beats
 
@@ -39,10 +40,10 @@ BarWidget {
   readonly property var leftPresets: Beats.column(presets, 0)
   readonly property var rightPresets: Beats.column(presets, 1)
 
-  readonly property color accent: Color.accent
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color accent: Commons.Color.accent
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
-  readonly property color iconColor: root.sounding ? root.accent : (root.bar ? root.bar.barForeground : Color.foreground)
+  readonly property color iconColor: root.sounding ? root.accent : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
 
   readonly property string tooltip: {
     if (!root.ready) return "Binaural beats"

@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Header amplitude wave. Drag / Shift nudges level; tap / Space toggles mute
@@ -12,8 +13,8 @@ Item {
   property bool nudging: false
   property bool active: false
   property real hz: 10
-  property color color: Color.accent
-  property color idleColor: Color.foreground
+  property color color: Commons.Color.accent
+  property color idleColor: Commons.Color.foreground
   property string fontFamily: Style.font.family
   property int iconBand: Style.space(44)
   property int valueBand: Style.font.caption + Style.space(4)

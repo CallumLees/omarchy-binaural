@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Single-trace scope: y = sin(2π (x·cycles + phase)) · level.
 // `level` 0 is a flat line; 1 is the full tile amplitude.
@@ -9,7 +10,7 @@ Item {
   id: root
 
   property real hz: 10
-  property color color: Color.accent
+  property color color: Commons.Color.accent
   property bool active: false
   property bool idleVisible: false
   property real cycles: 2.2
